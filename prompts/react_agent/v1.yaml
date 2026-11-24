@@ -1,6 +1,6 @@
 name: react_agent
 version: 1
-active: true
+active: false
 description: Agente ReAct de consultas de seguro automotor; un paso por llamada.
 model_params:
   temperature: 0

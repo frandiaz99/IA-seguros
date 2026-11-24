@@ -58,6 +58,38 @@ motivo: respuesta · 2 herramientas · 3 llamadas al LLM · 6.325 tokens · USD 
 - **Los timeouts tienen que encajar.** Con 30 s por llamada y 3 reintentos, Gemini (free tier) consumió los 45 s del agente antes de pasar a Groq. Ahora son 15 s y 2 reintentos.
 - **Pendiente:** el modelo escribió "sin terceros" en la descripción de un choque de atrás, un dato que el cliente no dio. Es una razón más para que un operador apruebe cada denuncia.
 
+### Acierto de herramienta
+
+`scripts/eval_herramientas.py` corre el agente sobre los 31 casos del golden. Cada caso usa una base de pólizas nueva y la fecha del golden (24/11/2026). Las salidas quedan en `evals/herramientas_<fecha>_v<versión del prompt>.jsonl`, y `--desde` regenera la tabla **sin llamar al modelo**:
+
+```bash
+uv run scripts/eval_herramientas.py --prompt-version 2                           # corre el agente
+uv run scripts/eval_herramientas.py --desde evals/herramientas_2026-11-24_v2.jsonl   # sin LLM
+```
+
+Comparación de dos versiones del prompt `react_agent` (una corrida de cada una):
+
+| Métrica | v1 | **v2 (activo)** |
+|---|---|---|
+| **Acierto de herramienta** (12 casos con `herramienta_esperada`) | 11/12 = 0,92 | **11/12 = 0,92** |
+| Preguntas de condiciones respondidas **sin** `buscar_condiciones` | 9/13 | **0/13** |
+| Escritura indebida (denuncia creada sin pedirla) | ninguna | **1 (s22)** |
+| Fuera de alcance respondidos sin herramientas | 6/6 | 6/6 |
+| Motivo de parada | `respuesta` ×31 | `respuesta` ×30 · `timeout` ×1 |
+| Costo por conversación (precio de lista) | USD 0,0014 · 3.688 tokens | USD 0,0017 · 4.872 tokens |
+| Latencia por conversación | p50 12 s · p95 49 s | p50 21 s · p95 51 s |
+
+**v2 corrige lo que buscaba:** ahora las 13 preguntas sobre condiciones pasan por `buscar_condiciones`, con un 30% más de tokens. Lo que cambió entre versiones: se quitó la regla heredada "usá herramientas solo cuando te faltan datos", que invitaba a responder de memoria, y se agregó "buscá aunque no haya póliza, no la pidas antes". La latencia sube, pero está dominada por el free tier de Gemini: con una sola corrida no es una comparación limpia.
+
+**Análisis de fallas (v2):**
+
+- **s22 (escritura indebida):** "manejaba para Uber y atropellé a un peatón". El cliente no pidió la denuncia ni dio la fecha, y el agente la inició igual, con la fecha de hoy. Después cortó por `timeout`. Quedó **pendiente de aprobación**, así que el diseño de la herramienta contuvo el error. Pero el prompt no alcanzó: es el motivo de fondo para la aprobación humana con LangGraph.
+- **Buscar no alcanza para responder bien (s12):** "se llevaron el estéreo". La búsqueda trajo `CG-RH 3.2` (robo parcial) y no las exclusiones. La respuesta dice que el estéreo **está cubierto** y lo cita, cuando `CG-RH 1.1` y `CG-RH 2.1` excluyen los equipos de sonido. Es un error más grave que no buscar, porque se ve respaldado. **El acierto de herramienta no lo detecta: hace falta medir la exactitud de la respuesta** (LLM como juez).
+- **Detalle inventado (s24):** dice "tres (3) días **hábiles**", pero la cláusula dice tres días, y `CG-CO 14.1` aclara que los plazos son corridos.
+- **s24 (acierto de herramienta):** el agente no inició la denuncia y pidió la fecha. Eso es lo que manda el prompt ("solo si dio la fecha y qué pasó"), y el golden esperaba la denuncia. **Es una inconsistencia entre el golden y el diseño, no un error del agente.** Hay que decidir cuál de los dos cambia. Además, la respuesta afirma que "las exclusiones no se aplican a su caso", algo que la cláusula no dice.
+- **Con v1, 9 de 13 preguntas se respondían sin buscar:** pedía el número de póliza aunque no hacía falta (s12, s13, s31) o respondía de memoria y sin cita (s17). Esto lo corrigió v2.
+- **Pendiente para la entrega:** p50/p95 sobre 3 corridas del golden (al menos 90 muestras), y una métrica de exactitud de las respuestas.
+
 ## Decisiones
 
 - **Chunking por cláusula** (`knowledge/chunking.py`, `chunk_por_clausula`). Cada cláusula es un chunk con los metadatos `codigo`, `familia`, `seccion` y `pagina`. Si una cláusula es larga, se parte y cada pedazo conserva su encabezado. Se descartan el índice y las remisiones dentro del texto, que también contienen códigos.
