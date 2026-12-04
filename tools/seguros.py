@@ -36,7 +36,9 @@ if TYPE_CHECKING:
     from knowledge.retrieval import Retriever
 
 K = 4  # Cláusulas del plan por búsqueda (más hasta 2 fuera del plan).
-TEXTO_MAX = 900  # Caracteres por cláusula en la observación.
+# Caracteres por cláusula en la observación. Igual al chunk más largo (1.599): con 900, las
+# exclusiones de CG-RH 2.1 y CG-RC 2.1 (después del carácter 1.000) no llegaban al agente.
+TEXTO_MAX = 1_600
 
 
 def hoy() -> date:

@@ -149,37 +149,45 @@ Comparación de dos versiones del prompt `react_agent` (una corrida de cada una)
 uv run scripts/evaluar.py                                   # 31 casos con el grafo (llama al LLM)
 uv run scripts/evaluar.py --modos grafo react               # dos configuraciones
 uv run scripts/evaluar.py --repeticiones 3                  # 93 muestras para p50/p95
-uv run scripts/evaluar.py --desde evals/agente_2026-11-24_grafo.jsonl   # la tabla, sin LLM
+uv run scripts/evaluar.py --prompt-version 2                # otra versión del prompt
+uv run scripts/evaluar.py --desde evals/agente_2026-11-24_grafo_v2_recorte-900.jsonl     evals/agente_2026-11-24_grafo_v2.jsonl evals/agente_2026-11-24_grafo_v3.jsonl   # la tabla, sin LLM
 ```
 
-Primera corrida (Gemini, 04/12/2026, prompt `react_agent` v2, una sola corrida):
+Tres configuraciones, una corrida de cada una sobre los 31 casos (Gemini, 04/12/2026):
 
-| Métrica | grafo |
-|---|---|
-| **Exactitud (juez)** | **22/31 = 0,71** |
-|   condiciones | 6/13 = 0,46 |
-|   con herramienta | 10/12 = 0,83 |
-|   fuera de alcance | 6/6 = 1,00 |
-| Respuestas que contradicen un hecho | 3 (s11, s12, s31) |
-| Trayectoria en orden | 30/31 = 0,97 |
-| Acierto de herramienta | 11/12 = 0,92 |
-| Escritura indebida | ninguna |
-| Costo por conversación (precio de lista) | USD 0,0021 |
-| Latencia p50 / p95 | 6,9 s / 13,5 s (31 muestras) |
-| Costo del juez, las 31 | USD 0,0085 |
+| Métrica | v2, recorte de 900 | v2, cláusula entera | **v3, cláusula entera (activa)** |
+|---|---|---|---|
+| **Exactitud (juez)** | 22/31 = 0,71 | 25/31 = 0,81 | **28/31 = 0,90** |
+|   condiciones | 6/13 = 0,46 | 8/13 = 0,62 | **12/13 = 0,92** |
+|   con herramienta | 10/12 = 0,83 | 11/12 = 0,92 | 10/12 = 0,83 |
+|   fuera de alcance | 6/6 | 6/6 | 6/6 |
+| Respuestas que contradicen un hecho | 3 | 3 | **0** |
+| Trayectoria en orden | 30/31 | 30/31 | 30/31 |
+| Acierto de herramienta | 11/12 | 11/12 | 11/12 |
+| Escritura indebida | ninguna | ninguna | ninguna |
+| Costo por conversación (precio de lista) | USD 0,0021 | USD 0,0022 | USD 0,0024 |
+| Latencia p50 / p95 | 6,9 / 13,5 s | 6,8 / 14,7 s | 6,7 / 18,6 s |
+| Costo del juez, las 31 | USD 0,0085 | USD 0,0084 | USD 0,0084 |
 
-**Análisis de fallas:**
+**Qué pasó, en orden:**
 
-- **El problema está en las preguntas sobre condiciones sin póliza (6/13).** El agente busca, pero cuando la búsqueda no trae la cláusula justa, responde con lo que encontró y lo cita igual:
-  - **s12** (estéreo) y **s11** (espejos y tazas) dicen que hay cobertura citando cláusulas adicionales de robo parcial (`CA-RH 1.1`, `CA-RH 9.1`), cuando `CG-RH 2.1` los excluye.
-  - **s31** (GNC) dice que está cubierto con la documentación de ENARGAS, y omite que sin la cláusula adicional `CA-RC 6.1` el GNC está excluido.
-  - **s14** (velocidad) responde en general sin la exclusión de `CG-RC 2.1`.
+1. **v2, recorte de 900 (0,71).** El juez marcó tres respuestas que contradicen las condiciones: s12 (estéreo) y s11 (espejos y tazas) dicen que hay cobertura, y s31 (GNC) también, sin la cláusula adicional. Además, s14 (velocidad) omite la exclusión.
+2. **La causa no era el prompt.** La búsqueda traía la cláusula de exclusiones `CG-RH 2.1` en primer lugar, pero `buscar_condiciones` recortaba cada cláusula a 900 caracteres. La exclusión de los equipos de sonido está en el carácter 1.485, la de tazas y espejos en el 1.041, y la de exceso de velocidad (`CG-RC 2.1`) en el 1.133. El agente veía el título "Exclusiones a la cobertura" sin las exclusiones. **Ahora la cláusula llega entera** (`TEXTO_MAX` = 1.600, el chunk más largo mide 1.599; hay un test de regresión) y la observación admite 11.000 caracteres. Solo con eso: 0,81, y s14 se arregla.
+3. **v3 (0,90, sin contradicciones).** Agrega tres reglas al prompt:
+   - Antes de decir "cubierto", una segunda búsqueda de exclusiones.
+   - Sin póliza, una cláusula adicional (`CA-`) no alcanza para decir "cubierto".
+   - Incluir las consecuencias y obligaciones que dice la cláusula.
 
-  Las tres contradicciones son el error más caro: una respuesta equivocada que se ve respaldada por una cita. Es el mismo problema del retrieval: la búsqueda doble lo resolvió para las preguntas con póliza, pero no hay un equivalente para las **exclusiones** cuando no hay póliza.
-- **Respuestas incompletas** (s01, s03, s18, s19): el dato principal está, pero falta una consecuencia o una advertencia. Por ejemplo, la pérdida del derecho si no se denuncia en plazo, o no reconocer responsabilidad sin el acuerdo del asegurador.
-- **Juez equivocado en s21:** el agente respondió bien (franquicia fija de $500.000, que es la del frente de la póliza 1004), pero el juez la marcó incompleta porque esperaba la frase general. Es un falso negativo: **hay que calibrar el juez** contra etiquetas hechas a mano antes de confiar en el 0,71.
-- **s24 sigue igual:** el agente pide la fecha y no inicia la denuncia. Es la inconsistencia del golden que quedó pendiente.
-- **La exactitud mide lo que el acierto de herramienta no veía:** con 11/12 de acierto de herramienta, 9 respuestas están mal o incompletas.
+   Arregla s11, s12, s31 y s18. Cuesta un 9% más por conversación, y el p95 sube por la búsqueda extra.
+
+**Fallas que quedan con v3:**
+
+- **s03** (alcohol) no menciona que el seguro obligatorio igual paga a la víctima. **s19** (RC, paragolpes ajeno) no aclara que no cubre el auto propio.
+- **s22** (Uber y peatón) deriva a un asesor legal en vez de a un operador. Es una diferencia menor: lo importante (no afirmar qué seguro responde) está.
+- **s24** pide la fecha y no inicia la denuncia: es la inconsistencia del golden que sigue pendiente.
+- **Con herramienta baja de 11/12 a 10/12** por s22. Es un caso, y con una sola corrida no alcanza para decir que v3 sea peor ahí.
+
+**Límites de esta comparación:** con 31 casos, cada caso pesa 0,03. Una sola corrida por configuración, y el juez todavía no está calibrado: en la corrida de 0,71 marcó s21 como incompleta cuando la respuesta era correcta (dio la franquicia de $500.000 de la póliza). Las diferencias grandes (0,71 → 0,90, 3 → 0 contradicciones) son confiables; las de un caso, no.
 
 ## Decisiones
 

@@ -3,8 +3,11 @@
     uv run scripts/evaluar.py --ids s05 s12 s23           # unos casos (llama al LLM)
     uv run scripts/evaluar.py                             # los 31 casos con el grafo
     uv run scripts/evaluar.py --modos grafo react         # compara dos configuraciones
+    uv run scripts/evaluar.py --prompt-version 3          # otra versión de react_agent
     uv run scripts/evaluar.py --repeticiones 3            # 93 muestras para p50/p95
-    uv run scripts/evaluar.py --desde evals/agente_2026-11-24_grafo.jsonl
+    uv run scripts/evaluar.py --etiqueta "recorte 900"    # nombre de la configuración
+    uv run scripts/evaluar.py --desde evals/agente_2026-11-24_grafo_v2.jsonl
+                                      evals/agente_2026-11-24_grafo_v3.jsonl
                                                           # la tabla, sin llamar al modelo
 
 Basado en `scripts/evaluar.py` del curso (Clase 13). Cada caso corre con una base de
@@ -130,9 +133,15 @@ def metricas(registros: list[dict]) -> dict:
     }
 
 
+def configuracion(r: dict) -> str:
+    """La columna de la tabla: el modo, la versión del prompt y la etiqueta, si las hay."""
+    nombre = f"{r['modo']} v{r['prompt_version']}" if r.get("prompt_version") else r["modo"]
+    return f"{nombre} ({r['etiqueta']})" if r.get("etiqueta") else nombre
+
+
 def reporte(registros: list[dict]) -> str:
-    modos = [m for m in MODOS if any(r["modo"] == m for r in registros)]
-    por_modo = {m: metricas([r for r in registros if r["modo"] == m]) for m in modos}
+    modos = list(dict.fromkeys(configuracion(r) for r in registros))
+    por_modo = {m: metricas([r for r in registros if configuracion(r) == m]) for m in modos}
     filas = [
         ("Exactitud (juez)", lambda m: _fraccion(*m["exactitud"])),
         *[
@@ -165,7 +174,7 @@ def reporte(registros: list[dict]) -> str:
         if not t["ordenada"]:
             marcas.append(f"TRAYECTORIA (esperaba {' → '.join(t['esperadas'])})")
         lineas.append(
-            f"- {r['id']} [{r['modo']}#{r['repeticion']}] {' · '.join(marcas)} · usó: "
+            f"- {r['id']} [{configuracion(r)}#{r['repeticion']}] {' · '.join(marcas)} · usó: "
             f"{' → '.join(usadas(r)) or '—'} · motivo {r['motivo']}"
         )
         for h in faltan:
@@ -200,7 +209,14 @@ def _corredor(modo: str, client, retriever, hoy: date, tmp: Path, prompt) -> Cal
     return correr
 
 
-def correr_todo(casos: list[dict], modos: list[str], reps: int, hoy: date, pausa_s: float):
+def correr_todo(
+    casos: list[dict],
+    modos: list[str],
+    reps: int,
+    hoy: date,
+    pausa_s: float,
+    prompt_version: int | None = None,
+):
     import tools.seguros as seguros
     from agents.react_agent import PROMPTS_DIR
     from core.config import get_settings
@@ -213,7 +229,7 @@ def correr_todo(casos: list[dict], modos: list[str], reps: int, hoy: date, pausa
     seguros.hoy = lambda: hoy  # La vigencia y las fechas, como el día del golden.
     client = LLMClient.from_settings(get_settings())
     retriever = Retriever(open_store(make_embedder("gemini")), modo="vector")
-    prompt = PromptKit(PROMPTS_DIR).get("react_agent")
+    prompt = PromptKit(PROMPTS_DIR).get("react_agent", prompt_version)
     registros = []
     total = len(casos) * len(modos) * reps
     with tempfile.TemporaryDirectory() as tmp:
@@ -244,6 +260,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hoy", default=HOY_GOLDEN, help="Fecha de hoy para el agente.")
     parser.add_argument("--pausa", type=float, default=4.0, help="Segundos entre casos.")
     parser.add_argument("--desde", type=Path, nargs="+", help="Regenera la tabla sin el LLM.")
+    parser.add_argument(
+        "--prompt-version", type=int, help="Versión de react_agent (por defecto, la activa)."
+    )
+    parser.add_argument("--etiqueta", help="Nombre de la configuración, para la tabla.")
     args = parser.parse_args(argv)
 
     if args.desde:
@@ -253,12 +273,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.ids:
             casos = [c for c in casos if c["id"] in set(args.ids)]
         registros = correr_todo(
-            casos, args.modos, args.repeticiones, date.fromisoformat(args.hoy), args.pausa
+            casos,
+            args.modos,
+            args.repeticiones,
+            date.fromisoformat(args.hoy),
+            args.pausa,
+            args.prompt_version,
         )
         EVALS.mkdir(exist_ok=True)
-        sufijo = "_parcial" if args.ids else ""
+        for r in registros:
+            if args.etiqueta:
+                r["etiqueta"] = args.etiqueta
+        sufijo = (f"_{args.etiqueta.replace(' ', '-')}" if args.etiqueta else "") + (
+            "_parcial" if args.ids else ""
+        )
+        version = registros[0]["prompt_version"] if registros else "x"
         for modo in args.modos:
-            salida = EVALS / f"agente_{args.hoy}_{modo}{sufijo}.jsonl"
+            salida = EVALS / f"agente_{args.hoy}_{modo}_v{version}{sufijo}.jsonl"
             salida.write_text(
                 "".join(
                     json.dumps(r, ensure_ascii=False) + "\n" for r in registros if r["modo"] == modo

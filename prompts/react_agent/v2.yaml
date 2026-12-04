@@ -1,6 +1,6 @@
 name: react_agent
 version: 2
-active: true
+active: false
 description: >-
   Como v1, pero toda pregunta sobre las condiciones pasa por buscar_condiciones (aunque no
   haya póliza). Se quitó "usa herramientas solo cuando te faltan datos", que invitaba a

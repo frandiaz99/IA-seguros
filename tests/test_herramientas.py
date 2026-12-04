@@ -187,3 +187,11 @@ def test_react_agent_stops_at_max_steps(runner, logger, fake_sleep):
 def test_tool_call_dataclass_is_what_the_runner_expects(runner):
     msg = runner.execute(ToolCall("x", "consultar_poliza", '{"numero_poliza": "1001"}'))
     assert msg["role"] == "tool" and json.loads(msg["content"])["numero"] == "1001"
+
+
+def test_una_clausula_entera_llega_sin_recortar():
+    """Regresión: con 900 caracteres, las exclusiones del final de CG-RH 2.1 (equipos de
+    sonido, tazas, espejos) y de CG-RC 2.1 (exceso de velocidad) no llegaban al agente, y
+    respondía "cubierto" citando la cláusula. El chunk más largo mide 1.599 caracteres."""
+    texto = "x" * 1_590 + " sonido."
+    assert seguros._recortar(texto) == texto

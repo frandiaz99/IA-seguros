@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 COMPANY = "Federación Patronal"
-OBSERVATION_LIMIT = 6_000  # Caben 6 cláusulas recortadas a 900 caracteres.
+OBSERVATION_LIMIT = 11_000  # Caben 6 cláusulas enteras (hasta 1.600 caracteres cada una).
 TRUNCATION_MARK = "[…recortado]"
 
 # on_event(tipo, datos): "paso" {n, paso}, "observacion" {n, observacion},
