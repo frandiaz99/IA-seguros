@@ -58,7 +58,55 @@ motivo: respuesta · 2 herramientas · 3 llamadas al LLM · 6.325 tokens · USD 
 - **Los timeouts tienen que encajar.** Con 30 s por llamada y 3 reintentos, Gemini (free tier) consumió los 45 s del agente antes de pasar a Groq. Ahora son 15 s y 2 reintentos.
 - **Pendiente:** el modelo escribió "sin terceros" en la descripción de un choque de atrás, un dato que el cliente no dio. Es una razón más para que un operador apruebe cada denuncia.
 
-### Acierto de herramienta
+## Orquestación: grafo con checkpoints y aprobación humana
+
+El agente corre como un grafo de LangGraph (`agents/grafo.py`). Es el mismo ciclo ReAct, separado en dos nodos:
+
+```mermaid
+graph TD;
+	__start__([__start__]) --> decidir;
+	decidir -.->|acción pendiente| actuar;
+	actuar --> decidir;
+	decidir -.->|respondió o se acabó el presupuesto| __end__([__end__]);
+```
+
+- **Checkpoints en SQLite** (`var/checkpoints.db`): una foto del estado al terminar cada nodo, con un `thread_id` por ejecución. Si el proveedor se cae, la ejecución queda guardada y `--reanudar` sigue desde el último paso, sin volver a llamar a las herramientas que ya corrieron.
+- **Decidir y actuar son nodos separados.** La acción que eligió el LLM queda guardada antes de ejecutarse. Si el proceso muere después de escribir y antes de la foto, `actuar` se repite con la misma acción y el mismo `request_id` (que vive en el estado), y la llave de idempotencia evita la denuncia duplicada.
+- **Aprobación humana antes de cada escritura.** Antes de `iniciar_denuncia_siniestro`, `actuar` se pausa con `interrupt()` y el proceso termina con código 3. Una persona aprueba o rechaza más tarde, desde otra terminal. El paso guarda quién decidió, cuándo y qué. Si la rechaza, el modelo recibe un `tool_error` de tipo `permiso` y se lo explica al cliente. La política viaja en el estado, y la fecha de la pregunta también: si se aprueba al día siguiente, "ayer" sigue siendo el mismo día.
+
+```bash
+# Aprobación: la ejecución se pausa antes de la denuncia (código 3)…
+uv run main.py --ejecucion d1 "Tengo la póliza 1003. Ayer me robaron el auto, quiero hacer la denuncia."
+# …y una persona decide
+uv run main.py --reanudar d1 --decision si      # o --decision no
+
+# Reanudación: el proveedor se "cae" en la 2.ª llamada al LLM; después se sigue desde el último paso
+uv run main.py --ejecucion r1 --falla-en 2 "Tengo la póliza 1002 y el granizo me abolló el techo, ¿me lo cubren?"
+uv run main.py --reanudar r1
+
+uv run main.py --dibujar          # el grafo en Mermaid
+uv run main.py --agent react "…"  # el ReAct en un ciclo while, sin checkpoints
+```
+
+Ejecución real (Gemini, 04/12/2026), resumida:
+
+```
+$ uv run main.py --ejecucion demo-d1 "Tengo la póliza 1003. Ayer a la noche me robaron el auto…"
+[1] → consultar_poliza {"numero_poliza": "1003"}
+[2] → iniciar_denuncia_siniestro {"numero_poliza": "1003", "fecha": "2026-12-03", "tipo": "robo", …}
+En pausa: la ejecución demo-d1 espera aprobación para iniciar_denuncia_siniestro {…}
+motivo: aprobacion · 2 llamadas al LLM · USD 0.00178                                  (código 3)
+
+$ uv run main.py --reanudar demo-d1 --decision si
+(reanudada con 1 pasos ya guardados)
+    ← {"numero": "S-3001", "estado": "pendiente de aprobación", "duplicado_evitado": false, …}
+He iniciado la denuncia por el robo de tu auto ocurrido ayer (S-3001). …
+motivo: respuesta · 1 llamadas al LLM · USD 0.00092
+```
+
+`tests/test_grafo.py` lo prueba sin red: la caída y la reanudación sin repetir herramientas, la escritura que se repite sin duplicar, la pausa sin escribir, la aprobación desde otro proceso con su registro, el rechazo y los errores de la CLI.
+
+## Acierto de herramienta
 
 `scripts/eval_herramientas.py` corre el agente sobre los 31 casos del golden. Cada caso usa una base de pólizas nueva y la fecha del golden (24/11/2026). Las salidas quedan en `evals/herramientas_<fecha>_v<versión del prompt>.jsonl`, y `--desde` regenera la tabla **sin llamar al modelo**:
 
@@ -184,6 +232,7 @@ uv run ruff format --check .
 | `prompting/`, `prompts/` | PromptKit y prompts versionados en YAML | Curso; prompts adaptados a seguros |
 | `context/`, `contracts/` | Presupuesto de contexto y salida estructurada con Pydantic | Repo del curso |
 | `knowledge/` | Ingesta, chunking, embeddings, ChromaDB, BM25, híbrida, rerank y RAG con citas | Curso, con la ingesta y el chunking adaptados y sin el modo grafo |
+| `agents/` | ReAct, `ToolRunner` con política, y el grafo de LangGraph con checkpoints y aprobación (`grafo.py`) | Curso (Clases 4, 5, 11 y 12), adaptado |
 | `polizas/` | Planes, pólizas y siniestros simulados, y el filtro por plan | Propio |
 | `scripts/` | Ingesta, evaluación del retrieval y simulación de pólizas | Curso (`eval_retrieval` adaptado) y propio |
 | `data/golden/golden_v1.jsonl` | 31 casos: 12 de RAG, 12 con herramienta y 6 fuera de alcance, con su cláusula fuente | Propio |

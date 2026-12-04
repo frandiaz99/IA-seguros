@@ -57,7 +57,8 @@ POLITICAS: dict[str, ToolPolicy] = {
 ROLES: dict[Rol, set[Permiso]] = {"lectura": {"lectura"}, "asegurado": {"lectura", "escritura"}}
 
 # Herramienta sin política explícita: se trata como peligrosa y se niega (default seguro).
-# "peligrosa" no está en ningún rol: la aprobación humana formal llega con LangGraph.
+# "peligrosa" no está en ningún rol: ni con aprobación humana se ejecuta. La aprobación de
+# las escrituras la pide el grafo (agents/grafo.py) con interrupt().
 SIN_POLITICA = ToolPolicy("peligrosa")
 BACKOFF_BASE_S = 0.5  # Esperas entre reintentos: 0.5 s, 1 s, ...
 
@@ -72,6 +73,15 @@ def _invalid_args(error: ValidationError) -> str:
         where = ".".join(str(p) for p in err["loc"])
         parts.append(f"{where}: {err['msg']}" if where else err["msg"])
     return "Argumentos inválidos: " + "; ".join(parts)
+
+
+def rechazo(nombre: str) -> dict:
+    """El `tool_error` de una escritura que la persona no aprobó."""
+    return tool_error(
+        "permiso",
+        f"La persona que revisa rechazó {nombre}: la acción no se hizo",
+        sugerencia="Explicá al cliente que la acción no se hizo y que lo contactará un operador.",
+    )
 
 
 def _normalize(result: dict) -> dict:
