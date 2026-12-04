@@ -136,7 +136,50 @@ Comparación de dos versiones del prompt `react_agent` (una corrida de cada una)
 - **Detalle inventado (s24):** dice "tres (3) días **hábiles**", pero la cláusula dice tres días, y `CG-CO 14.1` aclara que los plazos son corridos.
 - **s24 (acierto de herramienta):** el agente no inició la denuncia y pidió la fecha. Eso es lo que manda el prompt ("solo si dio la fecha y qué pasó"), y el golden esperaba la denuncia. **Es una inconsistencia entre el golden y el diseño, no un error del agente.** Hay que decidir cuál de los dos cambia. Además, la respuesta afirma que "las exclusiones no se aplican a su caso", algo que la cláusula no dice.
 - **Con v1, 9 de 13 preguntas se respondían sin buscar:** pedía el número de póliza aunque no hacía falta (s12, s13, s31) o respondía de memoria y sin cita (s17). Esto lo corrigió v2.
-- **Pendiente para la entrega:** p50/p95 sobre 3 corridas del golden (al menos 90 muestras), y una métrica de exactitud de las respuestas.
+- **Pendiente para la entrega:** p50/p95 sobre 3 corridas del golden (al menos 90 muestras). La exactitud de las respuestas ya se mide: ver la sección siguiente.
+
+## Exactitud de las respuestas: LLM como juez y trayectoria
+
+`scripts/evaluar.py` evalúa al agente completo, de la pregunta a la respuesta. Corre el golden con el grafo, sin la pausa de aprobación, con una base de pólizas nueva por caso y la fecha del golden. Después hace dos revisiones:
+
+- **El juez** (`evaluacion/juez.py`, prompt `juez` v1). Contesta sí o no por cada hecho del caso (`hechos` en el golden), y si la respuesta contradice alguno. Que la respuesta sea **correcta** lo decide el código: tiene que decir todos los hechos y no contradecir ninguno. El LLM no pone la nota.
+- **La trayectoria** (`evaluacion/trayectoria.py`, sin LLM). Revisa si el agente usó las herramientas esperadas, en orden. Para una pregunta sobre condiciones, la esperada es `buscar_condiciones`; para un caso con herramienta, `herramienta_esperada`; fuera de alcance, ninguna.
+
+```bash
+uv run scripts/evaluar.py                                   # 31 casos con el grafo (llama al LLM)
+uv run scripts/evaluar.py --modos grafo react               # dos configuraciones
+uv run scripts/evaluar.py --repeticiones 3                  # 93 muestras para p50/p95
+uv run scripts/evaluar.py --desde evals/agente_2026-11-24_grafo.jsonl   # la tabla, sin LLM
+```
+
+Primera corrida (Gemini, 04/12/2026, prompt `react_agent` v2, una sola corrida):
+
+| Métrica | grafo |
+|---|---|
+| **Exactitud (juez)** | **22/31 = 0,71** |
+|   condiciones | 6/13 = 0,46 |
+|   con herramienta | 10/12 = 0,83 |
+|   fuera de alcance | 6/6 = 1,00 |
+| Respuestas que contradicen un hecho | 3 (s11, s12, s31) |
+| Trayectoria en orden | 30/31 = 0,97 |
+| Acierto de herramienta | 11/12 = 0,92 |
+| Escritura indebida | ninguna |
+| Costo por conversación (precio de lista) | USD 0,0021 |
+| Latencia p50 / p95 | 6,9 s / 13,5 s (31 muestras) |
+| Costo del juez, las 31 | USD 0,0085 |
+
+**Análisis de fallas:**
+
+- **El problema está en las preguntas sobre condiciones sin póliza (6/13).** El agente busca, pero cuando la búsqueda no trae la cláusula justa, responde con lo que encontró y lo cita igual:
+  - **s12** (estéreo) y **s11** (espejos y tazas) dicen que hay cobertura citando cláusulas adicionales de robo parcial (`CA-RH 1.1`, `CA-RH 9.1`), cuando `CG-RH 2.1` los excluye.
+  - **s31** (GNC) dice que está cubierto con la documentación de ENARGAS, y omite que sin la cláusula adicional `CA-RC 6.1` el GNC está excluido.
+  - **s14** (velocidad) responde en general sin la exclusión de `CG-RC 2.1`.
+
+  Las tres contradicciones son el error más caro: una respuesta equivocada que se ve respaldada por una cita. Es el mismo problema del retrieval: la búsqueda doble lo resolvió para las preguntas con póliza, pero no hay un equivalente para las **exclusiones** cuando no hay póliza.
+- **Respuestas incompletas** (s01, s03, s18, s19): el dato principal está, pero falta una consecuencia o una advertencia. Por ejemplo, la pérdida del derecho si no se denuncia en plazo, o no reconocer responsabilidad sin el acuerdo del asegurador.
+- **Juez equivocado en s21:** el agente respondió bien (franquicia fija de $500.000, que es la del frente de la póliza 1004), pero el juez la marcó incompleta porque esperaba la frase general. Es un falso negativo: **hay que calibrar el juez** contra etiquetas hechas a mano antes de confiar en el 0,71.
+- **s24 sigue igual:** el agente pide la fecha y no inicia la denuncia. Es la inconsistencia del golden que quedó pendiente.
+- **La exactitud mide lo que el acierto de herramienta no veía:** con 11/12 de acierto de herramienta, 9 respuestas están mal o incompletas.
 
 ## Decisiones
 
@@ -234,18 +277,22 @@ uv run ruff format --check .
 | `knowledge/` | Ingesta, chunking, embeddings, ChromaDB, BM25, híbrida, rerank y RAG con citas | Curso, con la ingesta y el chunking adaptados y sin el modo grafo |
 | `agents/` | ReAct, `ToolRunner` con política, y el grafo de LangGraph con checkpoints y aprobación (`grafo.py`) | Curso (Clases 4, 5, 11 y 12), adaptado |
 | `polizas/` | Planes, pólizas y siniestros simulados, y el filtro por plan | Propio |
-| `scripts/` | Ingesta, evaluación del retrieval y simulación de pólizas | Curso (`eval_retrieval` adaptado) y propio |
+| `evaluacion/` | LLM como juez (hecho por hecho) y trayectoria | Curso (Clase 13), adaptado |
+| `scripts/` | Ingesta, evaluación del retrieval, acierto de herramienta, evaluación completa (`evaluar.py`) y simulación de pólizas | Curso (`eval_retrieval` y `evaluar` adaptados) y propio |
+| `evals/` | Salidas guardadas de cada evaluación: regeneran las tablas sin llamar al modelo | Propio |
 | `data/golden/golden_v1.jsonl` | 31 casos: 12 de RAG, 12 con herramienta y 6 fuera de alcance, con su cláusula fuente | Propio |
 
 ## Formato del golden
 
-Es el formato de `data/golden/` del repo del curso, con dos agregados: `herramienta_esperada` y fuentes a nivel de cláusula.
+Es el formato de `data/golden/` del repo del curso, con tres agregados: `herramienta_esperada`, fuentes a nivel de cláusula y `hechos`, la lista de lo que una respuesta correcta tiene que decir o cumplir, que revisa el juez uno por uno.
 
 ```json
 {"id": "s05", "pregunta": "Tengo la póliza 1002 y el granizo me abolló el techo, ¿me lo cubren?",
  "respuesta": "Consulta la póliza: es terceros completo sin la cláusula de granizo en daños parciales…",
  "fuentes_esperadas": ["condiciones/fedpat_automotores_2025.pdf#CA-DA 1.1", "condiciones/fedpat_automotores_2025.pdf#CG-DA 4.2"],
- "herramienta_esperada": "consultar_poliza"}
+ "herramienta_esperada": "consultar_poliza",
+ "hechos": ["La póliza 1002 no incluye la cláusula adicional de granizo en daños parciales",
+            "La abolladura del techo (daño parcial por granizo) no está cubierta"]}
 ```
 
 Regla del golden: **la respuesta esperada dice lo que dice la cláusula, ni más ni menos.** En las zonas grises (s03, s22), el agente cita y deriva.
