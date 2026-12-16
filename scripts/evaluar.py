@@ -186,16 +186,20 @@ def reporte(registros: list[dict]) -> str:
 
 def _corredor(modo: str, client, retriever, hoy: date, tmp: Path, prompt) -> Callable:
     """`correr(caso)` para un modo: base de pólizas nueva por caso y la fecha del golden."""
-    import tools.seguros as seguros
     from agents.grafo import AgenteGrafo
     from agents.react_agent import ReActAgent
-    from agents.tools import ToolRunner
+    from agents.sesion import Sesion, herramientas_de
     from polizas import crear_db
 
     def correr(caso: dict):
         db = crear_db(tmp / f"{caso['id']}-{time.monotonic_ns()}.db")
-        tools = seguros.herramientas(retriever, db)
-        runner = ToolRunner(tools, request_id=caso["id"])
+        # Casos de la API web: `"sesion": {"cliente_id": "c1"}` o `{"cliente_id": null}`
+        # (anónimo). Sin el campo, como siempre: sin sesión ni filtro de pólizas.
+        sesion = None
+        if "sesion" in caso and modo == "grafo":
+            cliente = caso["sesion"].get("cliente_id")
+            sesion = Sesion.de_cliente(cliente, db) if cliente else Sesion.anonima()
+        tools, runner = herramientas_de(sesion, retriever, db, request_id=caso["id"])
         if modo == "grafo":
             agente = AgenteGrafo(
                 client, tools, runner=runner, aprobacion=False, hoy=lambda: hoy, prompt=prompt
@@ -203,7 +207,10 @@ def _corredor(modo: str, client, retriever, hoy: date, tmp: Path, prompt) -> Cal
         else:
             agente = ReActAgent(client, tools, runner=runner, hoy=lambda: hoy, prompt=prompt)
         inicio = time.monotonic()
-        resultado = agente.run(caso["pregunta"])
+        if sesion is not None:
+            resultado = agente.run(caso["pregunta"], sesion=sesion)
+        else:
+            resultado = agente.run(caso["pregunta"])
         return resultado, time.monotonic() - inicio
 
     return correr
@@ -232,7 +239,8 @@ def correr_todo(
     prompt = PromptKit(PROMPTS_DIR).get("react_agent", prompt_version)
     registros = []
     total = len(casos) * len(modos) * reps
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: en Windows, un archivo abierto no frena el guardado de resultados.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         for modo in modos:
             correr = _corredor(modo, client, retriever, hoy, Path(tmp), prompt)
             for rep in range(1, reps + 1):

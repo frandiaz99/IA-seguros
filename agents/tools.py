@@ -29,10 +29,12 @@ if TYPE_CHECKING:
     from contracts.tool_schemas import ToolSpec
     from core.llm_client import ToolCall
 
-Permiso = Literal["lectura", "escritura", "peligrosa"]
+Permiso = Literal["publica", "lectura", "escritura", "peligrosa"]
 # "asegurado": el agente atiende a un cliente y puede iniciar denuncias (que quedan
 # pendientes de aprobación). "lectura": solo consulta; sirve para demos y para probar permisos.
-Rol = Literal["lectura", "asegurado"]
+# "anonimo": la API web sin sesión; solo lo público (las condiciones generales), nada de
+# pólizas. El rol lo pone el código a partir del token verificado, nunca el modelo.
+Rol = Literal["anonimo", "lectura", "asegurado"]
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +51,18 @@ POLITICAS: dict[str, ToolPolicy] = {
     "consultar_poliza": ToolPolicy("lectura", timeout_s=2),
     "estado_siniestro": ToolPolicy("lectura", timeout_s=2),
     # Embedding de la consulta (llama a la API de Gemini) y dos búsquedas en Chroma.
-    "buscar_condiciones": ToolPolicy("lectura", timeout_s=30, max_llamadas=4),
+    # "publica": las condiciones generales son las mismas para todos.
+    "buscar_condiciones": ToolPolicy("publica", timeout_s=30, max_llamadas=4),
+    "listar_mis_polizas": ToolPolicy("lectura", timeout_s=2, max_llamadas=2),
     # Escritura idempotente gracias a la idempotency_key: el reintento no duplica. Una sola
     # denuncia por ejecución: si el modelo insiste, el tope lo frena.
     "iniciar_denuncia_siniestro": ToolPolicy("escritura", idempotente=True, max_llamadas=1),
 }
-ROLES: dict[Rol, set[Permiso]] = {"lectura": {"lectura"}, "asegurado": {"lectura", "escritura"}}
+ROLES: dict[Rol, set[Permiso]] = {
+    "anonimo": {"publica"},
+    "lectura": {"publica", "lectura"},
+    "asegurado": {"publica", "lectura", "escritura"},
+}
 
 # Herramienta sin política explícita: se trata como peligrosa y se niega (default seguro).
 # "peligrosa" no está en ningún rol: ni con aprobación humana se ejecuta. La aprobación de

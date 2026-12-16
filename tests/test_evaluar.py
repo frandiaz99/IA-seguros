@@ -66,7 +66,7 @@ def resultado(herramientas: list[str], respuesta: str | None = "No, está exclui
 
 def test_cada_caso_del_golden_tiene_hechos():
     casos = load_golden(DEFAULT_GOLDEN)
-    assert len(casos) == 31
+    assert len(casos) == 34  # 31 + 3 de la sesión de la API web (s32–s34)
     assert all(c["hechos"] and all(h.strip() for h in c["hechos"]) for c in casos)
 
 

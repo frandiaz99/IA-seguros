@@ -1,0 +1,21 @@
+# Secretos: las llaves entran como variables de entorno al correr el contenedor.
+.env
+.env.*
+!.env.example
+
+# Entorno y cachés locales
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.git/
+
+# Estado local: la imagen genera su propia base de pólizas y sus checkpoints
+var/
+logs/
+evals/
+reports/
+
+# Se copia .chroma/ (el índice) y .cache/ (embeddings ya calculados): no van al repo, pero
+# sí a la imagen, para no re-indexar al arrancar.

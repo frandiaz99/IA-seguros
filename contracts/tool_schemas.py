@@ -70,6 +70,10 @@ class EstadoSiniestroArgs(BaseModel):
     numero_poliza: str = NumeroPoliza
 
 
+class ListarMisPolizasArgs(BaseModel):
+    """Sin argumentos: el cliente sale de la sesión (lo pone el código), nunca del modelo."""
+
+
 class BuscarCondicionesArgs(BaseModel):
     consulta: str = Field(
         min_length=3,

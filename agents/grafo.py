@@ -17,6 +17,9 @@ dos nodos y una arista condicional.
   escritura (`iniciar_denuncia_siniestro`), `actuar` se pausa con `interrupt()`. El proceso
   termina sin perder nada. Otra persona, desde otra terminal o al día siguiente, sigue con
   `reanudar(id, decision)`. La decisión queda en el paso: quién, cuándo y qué decidió.
+- **Sesión (API web).** Con `run(..., sesion=)`, las pólizas del cliente y el texto de
+  sesión del prompt viajan en el estado. Así, aunque la apruebe un operador desde la CLI
+  (con herramientas sin filtro), una acción sobre una póliza ajena se frena antes de pausar.
 
 Reglas de `interrupt()`: al reanudar, `actuar` vuelve a correr desde su primera línea, así
 que antes del `interrupt()` no hay efectos. Tampoco va envuelto en un `try/except`, porque
@@ -42,10 +45,12 @@ from langgraph.types import Command, interrupt
 from agents.budget import AgentBudget
 from agents.react_agent import COMPANY, PROMPTS_DIR, AgentStep, EventHandler, describe_tools
 from agents.react_agent import format_trace as _format_trace
+from agents.sesion import Sesion
 from agents.tools import POLITICAS, SIN_POLITICA, rechazo
 from agents.trace import AgentResult, TraceStep
 from contracts.structured_output import StructuredOutputError, generate_structured
 from contracts.tool_loop import execute_tool
+from contracts.tool_schemas import tool_error
 from core.errors import AllProvidersFailedError
 from prompting import PromptKit
 
@@ -72,6 +77,9 @@ class Estado(TypedDict):
     pendiente: dict | None  # la acción que decidió el LLM y que `actuar` todavía no ejecuta
     respuesta: str | None
     motivo: str | None
+    sesion: str  # el texto de sesión del prompt ("" en la CLI y las evaluaciones)
+    polizas: list[str] | None  # las pólizas que puede tocar; None: sin filtro (CLI, evals)
+    cliente: str | None  # de quién es la ejecución (API web): solo él puede ver su estado
 
 
 def paso_a_dict(step: TraceStep) -> dict:
@@ -176,6 +184,7 @@ class AgenteGrafo:
             traza=_format_trace([dict_a_paso(p) for p in pasos]),
             historial=estado["historial"],
             hoy=estado["hoy"],
+            sesion=estado.get("sesion", ""),  # get: checkpoints de antes de la sesión
         )
         log_extra = {
             "prompt_name": self.prompt.name,
@@ -205,7 +214,15 @@ class AgenteGrafo:
         n = len(estado["pasos"]) + 1
         call = AgentStep.model_validate(pendiente["paso"]).as_tool_call(f"paso-{n}")
         aprobacion = None
-        if estado["aprobacion"] and self._escribe(call.name):
+        ajena = _poliza_ajena(call.arguments, estado.get("polizas"))
+        if ajena:
+            # Sin efectos: se resuelve antes de pausar, y no llega a pedir aprobación.
+            observacion = tool_error(
+                "negocio",
+                f"La póliza {ajena} no está entre las pólizas del cliente",
+                sugerencia="Usá listar_mis_polizas para ver cuáles tiene, o pedile que confirme.",
+            )
+        elif estado["aprobacion"] and self._escribe(call.name):
             pregunta = {"herramienta": call.name, "argumentos": _argumentos(call.arguments)}
             # Acá se pausa la ejecución. Al reanudar, este nodo corre otra vez desde arriba e
             # interrupt() regresa la decisión: por eso no hay efectos antes de esta línea.
@@ -247,9 +264,15 @@ class AgenteGrafo:
         return self.grafo.get_state(self._config())
 
     def run(
-        self, pregunta: str, historial: str = "", *, ejecucion: str | None = None
+        self,
+        pregunta: str,
+        historial: str = "",
+        *,
+        ejecucion: str | None = None,
+        sesion: Sesion | None = None,
     ) -> AgentResult:
-        """Una ejecución nueva. `ejecucion` es su thread_id en el checkpointer."""
+        """Una ejecución nueva. `ejecucion` es su thread_id en el checkpointer. Sin
+        `sesion` (CLI, evaluaciones) no hay filtro de pólizas ni texto de sesión."""
         self.ejecucion = ejecucion or uuid.uuid4().hex[:8]
         if self.grafo.get_state(self._config()).values:
             raise ValueError(
@@ -266,6 +289,9 @@ class AgenteGrafo:
             "pendiente": None,
             "respuesta": None,
             "motivo": None,
+            "sesion": sesion.contexto() if sesion else "",
+            "polizas": list(sesion.polizas) if sesion else None,
+            "cliente": sesion.cliente_id if sesion else None,
         }
         return self._invocar(entrada)
 
@@ -312,6 +338,14 @@ class AgenteGrafo:
             self.client.logger.annotate(self.client.last_request_id, stop_reason=result.motivo)
         self._emit("fin", resultado=result)
         return result
+
+
+def _poliza_ajena(argumentos: str | None, polizas: list[str] | None) -> str | None:
+    """El número de póliza de la acción si no es del cliente de la sesión, o None."""
+    if polizas is None:
+        return None
+    numero = _argumentos(argumentos).get("numero_poliza")
+    return numero if numero and numero not in polizas else None
 
 
 def _argumentos(texto: str | None) -> dict:

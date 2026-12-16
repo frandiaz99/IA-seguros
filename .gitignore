@@ -26,9 +26,14 @@ logs/*.log
 var/*.json
 var/*.tmp
 var/*.db
+var/*.db-shm
+var/*.db-wal
 var/sesiones/
 .mcp-inspector/
 
 # RAG: índice vectorial y caché de embeddings (Clase 6)
 .chroma/
 .cache/
+
+# Usuarios de prueba de Supabase (contraseñas)
+var/usuarios_demo.txt

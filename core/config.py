@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     timeout_s: float = 30
     max_retries: int = 3
     log_path: Path = Path("logs/llm_calls.jsonl")
+    # Login (API web). La URL y la publishable key son públicas: van también al navegador.
+    # La service role key solo la usa scripts/crear_usuarios_demo.py; nunca la API.
+    supabase_url: str | None = None
+    supabase_publishable_key: str | None = None
+    supabase_service_role_key: SecretStr | None = None
 
     @model_validator(mode="after")
     def _check_providers(self) -> Settings:

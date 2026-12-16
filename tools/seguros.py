@@ -1,13 +1,17 @@
-"""Las 4 herramientas del agente de seguros.
+"""Las herramientas del agente de seguros.
 
 | Herramienta                  | Permiso   | Qué hace                                             |
 |------------------------------|-----------|------------------------------------------------------|
 | consultar_poliza             | lectura   | Plan, cláusulas adicionales, vigencia y franquicia   |
-| buscar_condiciones           | lectura   | RAG con búsqueda doble (lo del plan + lo que falta)  |
+| buscar_condiciones           | publica   | RAG con búsqueda doble (lo del plan + lo que falta)  |
 | estado_siniestro             | lectura   | Siniestros de una póliza y su estado                 |
 | iniciar_denuncia_siniestro   | escritura | Denuncia pendiente de aprobación; idempotente        |
+| listar_mis_polizas           | lectura   | Solo con sesión (API web): las pólizas del cliente   |
 
-`herramientas(retriever, db)` las devuelve listas para el agente. Los handlers reciben
+`herramientas(retriever, db)` las devuelve listas para el agente. Con
+`polizas_permitidas` (la API web, a partir de la sesión verificada) cada herramienta solo
+ve esas pólizas: una ajena responde igual que una inexistente, para no revelar que existe.
+Sin ese argumento (CLI, evaluaciones) no hay filtro, como antes. Los handlers reciben
 los argumentos ya validados con Pydantic (lo hace el `ToolRunner`) y nunca lanzan errores
 de negocio: los devuelven con `tool_error`, para que el modelo los explique.
 """
@@ -25,6 +29,7 @@ from contracts.tool_schemas import (
     ConsultarPolizaArgs,
     EstadoSiniestroArgs,
     IniciarDenunciaArgs,
+    ListarMisPolizasArgs,
     ToolSpec,
     tool_error,
 )
@@ -51,7 +56,26 @@ def _recortar(texto: str) -> str:
     return texto if len(texto) <= TEXTO_MAX else texto[: TEXTO_MAX - 1] + "…"
 
 
-def _poliza_o_error(numero: str, db: Path) -> dict:
+Permitidas = frozenset[str] | None  # None: sin filtro (CLI y evaluaciones)
+
+
+def _poliza_o_error(numero: str, db: Path, permitidas: Permitidas = None) -> dict:
+    if permitidas is not None and numero not in permitidas:
+        # El mismo mensaje exista o no: no se revela si el número es de otro cliente.
+        if not permitidas:  # sin sesión (o un usuario sin pólizas): nada que listar
+            return tool_error(
+                "negocio",
+                f"Sin una sesión con pólizas no se puede consultar la póliza {numero}",
+                sugerencia=(
+                    "Respondé con las condiciones generales (buscar_condiciones sin "
+                    "numero_poliza) y decile que para ver su póliza tiene que iniciar sesión."
+                ),
+            )
+        return tool_error(
+            "negocio",
+            f"La póliza {numero} no está entre las pólizas del cliente",
+            sugerencia="Usá listar_mis_polizas para ver cuáles tiene, o pedile que confirme.",
+        )
     poliza = consultar_poliza(numero, db, hoy=hoy())
     if poliza is None:
         return tool_error(
@@ -62,8 +86,10 @@ def _poliza_o_error(numero: str, db: Path) -> dict:
     return poliza
 
 
-def h_consultar_poliza(args: ConsultarPolizaArgs, *, db: Path) -> dict:
-    poliza = _poliza_o_error(args.numero_poliza, db)
+def h_consultar_poliza(
+    args: ConsultarPolizaArgs, *, db: Path, permitidas: Permitidas = None
+) -> dict:
+    poliza = _poliza_o_error(args.numero_poliza, db, permitidas)
     if "error" in poliza:
         return poliza
     return {
@@ -77,9 +103,11 @@ def h_consultar_poliza(args: ConsultarPolizaArgs, *, db: Path) -> dict:
     }
 
 
-def h_buscar_condiciones(args: BuscarCondicionesArgs, *, retriever: Retriever, db: Path) -> dict:
+def h_buscar_condiciones(
+    args: BuscarCondicionesArgs, *, retriever: Retriever, db: Path, permitidas: Permitidas = None
+) -> dict:
     if args.numero_poliza:
-        poliza = _poliza_o_error(args.numero_poliza, db)
+        poliza = _poliza_o_error(args.numero_poliza, db, permitidas)
         if "error" in poliza:
             return poliza
         hits = buscar_en_poliza(retriever, args.consulta, poliza, k=K)
@@ -92,8 +120,10 @@ def h_buscar_condiciones(args: BuscarCondicionesArgs, *, retriever: Retriever, d
     }
 
 
-def h_estado_siniestro(args: EstadoSiniestroArgs, *, db: Path) -> dict:
-    poliza = _poliza_o_error(args.numero_poliza, db)
+def h_estado_siniestro(
+    args: EstadoSiniestroArgs, *, db: Path, permitidas: Permitidas = None
+) -> dict:
+    poliza = _poliza_o_error(args.numero_poliza, db, permitidas)
     if "error" in poliza:
         return poliza
     siniestros = [
@@ -109,8 +139,10 @@ def idempotency_key(request_id: str, args: IniciarDenunciaArgs) -> str:
     return hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
 
 
-def h_iniciar_denuncia(args: IniciarDenunciaArgs, *, db: Path, request_id: str) -> dict:
-    poliza = _poliza_o_error(args.numero_poliza, db)
+def h_iniciar_denuncia(
+    args: IniciarDenunciaArgs, *, db: Path, request_id: str, permitidas: Permitidas = None
+) -> dict:
+    poliza = _poliza_o_error(args.numero_poliza, db, permitidas)
     if "error" in poliza:
         return poliza
     if not poliza["vigente"]:
@@ -142,9 +174,30 @@ def h_iniciar_denuncia(args: IniciarDenunciaArgs, *, db: Path, request_id: str) 
     }
 
 
-def herramientas(retriever: Retriever, db: Path = DB_PATH) -> list[ToolSpec]:
-    """Las 4 herramientas, ligadas al retriever y a la base de pólizas."""
-    return [
+def h_listar_mis_polizas(
+    args: ListarMisPolizasArgs, *, db: Path, permitidas: frozenset[str]
+) -> dict:
+    polizas = [consultar_poliza(n, db, hoy=hoy()) for n in sorted(permitidas)]
+    return {
+        "polizas": [
+            {
+                "numero": p["numero"],
+                "vehiculo": f"{p['modelo']} ({p['patente']})",
+                "plan": f"{p['plan']} ({p['plan_nombre']})",
+                "vigente": p["vigente"],
+            }
+            for p in polizas
+            if p is not None
+        ]
+    }
+
+
+def herramientas(
+    retriever: Retriever, db: Path = DB_PATH, *, polizas_permitidas: Permitidas = None
+) -> list[ToolSpec]:
+    """Las herramientas, ligadas al retriever, a la base y, si hay sesión, a sus pólizas."""
+    permitidas = polizas_permitidas
+    specs = [
         ToolSpec(
             name="consultar_poliza",
             description=(
@@ -153,7 +206,7 @@ def herramientas(retriever: Retriever, db: Path = DB_PATH) -> list[ToolSpec]:
                 "un número de póliza. No adivines números."
             ),
             args_model=ConsultarPolizaArgs,
-            handler=partial(h_consultar_poliza, db=db),
+            handler=partial(h_consultar_poliza, db=db, permitidas=permitidas),
         ),
         ToolSpec(
             name="buscar_condiciones",
@@ -164,7 +217,9 @@ def herramientas(retriever: Retriever, db: Path = DB_PATH) -> list[ToolSpec]:
                 "'NO INCLUIDA EN EL PLAN DEL ASEGURADO'. Citá la ref de cada dato."
             ),
             args_model=BuscarCondicionesArgs,
-            handler=partial(h_buscar_condiciones, retriever=retriever, db=db),
+            handler=partial(
+                h_buscar_condiciones, retriever=retriever, db=db, permitidas=permitidas
+            ),
         ),
         ToolSpec(
             name="estado_siniestro",
@@ -175,7 +230,7 @@ def herramientas(retriever: Retriever, db: Path = DB_PATH) -> list[ToolSpec]:
                 "iniciar_denuncia_siniestro ya evita duplicados."
             ),
             args_model=EstadoSiniestroArgs,
-            handler=partial(h_estado_siniestro, db=db),
+            handler=partial(h_estado_siniestro, db=db, permitidas=permitidas),
         ),
         ToolSpec(
             name="iniciar_denuncia_siniestro",
@@ -186,7 +241,21 @@ def herramientas(retriever: Retriever, db: Path = DB_PATH) -> list[ToolSpec]:
                 "el mismo hecho, no se crea otra: regresa duplicado_evitado = true."
             ),
             args_model=IniciarDenunciaArgs,
-            handler=partial(h_iniciar_denuncia, db=db),
+            handler=partial(h_iniciar_denuncia, db=db, permitidas=permitidas),
             needs_request_id=True,
         ),
     ]
+    if permitidas is not None:
+        specs.append(
+            ToolSpec(
+                name="listar_mis_polizas",
+                description=(
+                    "Las pólizas del cliente que inició sesión: número, vehículo (modelo y "
+                    "patente), plan y si está vigente. Úsala cuando el cliente habla de 'mi "
+                    "póliza' o 'mi auto' sin dar el número. No tiene argumentos."
+                ),
+                args_model=ListarMisPolizasArgs,
+                handler=partial(h_listar_mis_polizas, db=db, permitidas=permitidas),
+            )
+        )
+    return specs

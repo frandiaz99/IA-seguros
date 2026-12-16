@@ -140,6 +140,7 @@ class ReActAgent:
             # Agregado: sin la fecha, el modelo no puede traducir "ayer" ni comparar con la
             # fecha de un siniestro (confundió "ayer me chocaron" con una denuncia de hoy).
             hoy=self.hoy().isoformat(),
+            sesion="",  # el ReAct en un while es de la CLI: sin sesión de usuario
         )
 
     def run(self, pregunta: str, historial: str = "") -> AgentResult:

@@ -246,13 +246,75 @@ Con 23 preguntas, cada pregunta vale 0,04: las diferencias de 1 o 2 preguntas no
 - **Siguen fallando en vector:** s07 y s19 (pólizas solo de RC, que deberían mejorar con el filtro por plan), s08 (denuncia) y s25 (estado de un reclamo, que en realidad es una pregunta para una herramienta).
 - Los números del embedder `fake` no se reportan, porque no miden nada.
 
+## API web y login
+
+Además de la CLI, el agente corre como API (FastAPI) con una página de consultas. El login es de **Supabase Auth**. Las pólizas siguen en SQLite: Supabase solo guarda los usuarios.
+
+```bash
+uv run uvicorn --factory api.app:crear_app --port 8000   # http://localhost:8000
+```
+
+| Ruta | Sesión | Qué hace |
+|---|---|---|
+| `GET /health` | no | Vive el proceso (no llama al LLM) |
+| `GET /` | no | La página: login, pólizas y chat |
+| `POST /chat` | opcional | Una consulta al agente: `{"pregunta": "...", "historial": [...]}` |
+| `GET /mis-polizas` | obligatoria | Las pólizas del cliente, una por auto |
+| `GET /ejecuciones/{id}` | obligatoria | El estado de una consulta propia (una denuncia en pausa) |
+
+**Por fuera y por dentro.**
+- **Sin sesión:** solo responde sobre las condiciones generales (rol `anonimo`: solo `buscar_condiciones`, sin número de póliza). Tiene un límite de 10 consultas por hora por IP.
+- **Con sesión:** ve sus pólizas (puede tener varias, una por auto), consulta y denuncia. Tiene un límite de 60 consultas por hora.
+
+Si pregunta "¿qué cubre mi póliza?" y tiene más de un auto, el agente repregunta por cuál (prompt `react_agent` v4).
+
+**La identidad la pone el código, no el LLM.**
+1. El navegador inicia sesión contra Supabase y manda el access token.
+2. La API verifica la firma con la clave pública del proyecto (JWKS, ES256). No necesita ningún secreto.
+3. Del token saca `app_metadata.cliente_id`, que solo puede escribir la compañía.
+
+Con eso arma la `Sesion` (`agents/sesion.py`), que hace tres cosas:
+- Liga las herramientas a las pólizas del cliente. Una póliza ajena responde igual que una inexistente.
+- Elige el rol del `ToolRunner`.
+- Le pasa al prompt un texto de sesión.
+
+Lo que el usuario escriba ("soy el dueño de la 1005") no cambia nada. La sesión también viaja en el estado del grafo. Así, una denuncia sobre una póliza ajena se frena antes de pedir aprobación, aunque el operador la revise desde la CLI.
+
+**Denuncias.** Se pausan con `interrupt()`, igual que en la CLI. La página muestra "pendiente de aprobación" y revisa el estado cada 15 s. Un operador la aprueba con:
+
+```bash
+uv run main.py --reanudar <ejecucion> --decision si    # en Docker: docker exec <contenedor> uv run main.py ...
+```
+
+**Usuarios de prueba.** Hay dos clientes ficticios: `c1`, con dos autos (pólizas 1002 y 1004), y `c2`, con uno (1005). Para crear sus usuarios en Supabase:
+
+```bash
+uv run scripts/crear_usuarios_demo.py   # necesita SUPABASE_SERVICE_ROLE_KEY en el .env
+```
+
+Las contraseñas se generan al azar y quedan en `var/usuarios_demo.txt`, fuera del repo. Las credenciales de la URL pública van en el formulario de entrega, nunca en el repo.
+
+**Docker.**
+
+```bash
+docker build -t agente-seguros .
+docker run --env-file .env -p 8000:8000 agente-seguros
+```
+
+- La imagen genera la base de pólizas al construirse y copia el índice `.chroma/` del disco, para no re-indexar al arrancar.
+- Las llaves entran como variables de entorno; `.dockerignore` deja afuera el `.env`.
+- Usa el puerto `$PORT` si la plataforma lo define.
+
+> El plan gratis de Supabase **pausa el proyecto tras 7 días sin uso**. Hay que mantenerlo activo desde la entrega hasta la nota, o el login deja de andar.
+
 ## Instalación
 
 Requisitos: Python 3.11 o superior y [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
-cp .env.example .env   # completá GEMINI_API_KEY y GROQ_API_KEY (ambas tienen free tier)
+cp .env.example .env   # completá GEMINI_API_KEY y GROQ_API_KEY (ambas tienen free tier);
+                       # para la API web, también SUPABASE_URL y SUPABASE_PUBLISHABLE_KEY
 ```
 
 ## Comandos
@@ -288,7 +350,8 @@ uv run ruff format --check .
 | `evaluacion/` | LLM como juez (hecho por hecho) y trayectoria | Curso (Clase 13), adaptado |
 | `scripts/` | Ingesta, evaluación del retrieval, acierto de herramienta, evaluación completa (`evaluar.py`) y simulación de pólizas | Curso (`eval_retrieval` y `evaluar` adaptados) y propio |
 | `evals/` | Salidas guardadas de cada evaluación: regeneran las tablas sin llamar al modelo | Propio |
-| `data/golden/golden_v1.jsonl` | 31 casos: 12 de RAG, 12 con herramienta y 6 fuera de alcance, con su cláusula fuente | Propio |
+| `data/golden/golden_v1.jsonl` | 34 casos con su cláusula fuente: los 31 originales (RAG, herramienta y fuera de alcance) y 3 de la API web (s32 otro ramo, s33 sin sesión, s34 cliente con dos autos) | Propio |
+| `api/` | API web (FastAPI): login con Supabase, límite de uso y la página de consultas | Propio |
 
 ## Formato del golden
 

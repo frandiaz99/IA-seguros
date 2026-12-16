@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asistente de seguro automotor</title>
+<style>
+  :root {
+    --fondo: #f6f7f9; --panel: #ffffff; --texto: #1d2330; --suave: #5f6878;
+    --borde: #dde1e8; --acento: #1f5fbf; --acento-suave: #e8f0fc;
+    --aviso: #8a5a00; --aviso-fondo: #fff4dc; --error: #a32020;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: var(--fondo); color: var(--texto); }
+  header { background: var(--panel); border-bottom: 1px solid var(--borde);
+           padding: 12px 20px; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 17px; margin: 0; flex: 1; }
+  main { max-width: 1040px; margin: 20px auto; padding: 0 16px; display: grid;
+         grid-template-columns: 300px 1fr; gap: 16px; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--borde); border-radius: 10px;
+           padding: 16px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--suave);
+       margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: var(--suave); margin: 8px 0 4px; }
+  input, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--borde);
+                    border-radius: 6px; font: inherit; }
+  button { background: var(--acento); color: #fff; border: 0; border-radius: 6px;
+           padding: 8px 14px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  button.secundario { background: transparent; color: var(--acento);
+                      border: 1px solid var(--borde); }
+  .poliza { border: 1px solid var(--borde); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+  .poliza strong { display: block; }
+  .poliza small { color: var(--suave); }
+  .etiqueta { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px;
+              background: var(--acento-suave); color: var(--acento); }
+  .etiqueta.vencida { background: #fde8e8; color: var(--error); }
+  #chat { display: flex; flex-direction: column; min-height: 520px; }
+  #mensajes { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+              margin-bottom: 12px; }
+  .msg { padding: 10px 12px; border-radius: 10px; max-width: 85%; white-space: pre-wrap; }
+  .msg.cliente { align-self: flex-end; background: var(--acento); color: #fff; }
+  .msg.agente { align-self: flex-start; background: var(--fondo); border: 1px solid var(--borde); }
+  .msg.pendiente { background: var(--aviso-fondo); border-color: #f0d9a0; color: var(--aviso); }
+  .msg.error { color: var(--error); }
+  .msg .meta { display: block; font-size: 12px; color: var(--suave); margin-top: 6px; }
+  form.enviar { display: flex; gap: 8px; }
+  form.enviar textarea { resize: vertical; min-height: 44px; }
+  .nota { font-size: 13px; color: var(--suave); }
+  .oculto { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Asistente de seguro automotor</h1>
+  <span id="quien" class="nota">Sin sesión</span>
+  <button id="salir" class="secundario oculto">Salir</button>
+</header>
+
+<main>
+  <section class="panel">
+    <div id="login">
+      <h2>Iniciar sesión</h2>
+      <p class="nota">Sin sesión podés preguntar por las condiciones generales. Para ver tus
+        pólizas y hacer una denuncia, iniciá sesión.</p>
+      <form id="form-login">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="username" required>
+        <label for="clave">Contraseña</label>
+        <input id="clave" type="password" autocomplete="current-password" required>
+        <p id="error-login" class="msg error oculto"></p>
+        <button type="submit" style="margin-top:12px">Ingresar</button>
+      </form>
+    </div>
+    <div id="mis-polizas" class="oculto">
+      <h2>Mis pólizas</h2>
+      <div id="lista-polizas"><p class="nota">Cargando…</p></div>
+    </div>
+  </section>
+
+  <section class="panel" id="chat">
+    <h2>Consultas</h2>
+    <div id="mensajes">
+      <div class="msg agente">Hola. Puedo responder qué cubre el seguro automotor según las condiciones, ver tus pólizas y ayudarte a iniciar una denuncia. Por ahora solo atiendo seguros de auto.</div>
+    </div>
+    <form class="enviar" id="form-chat">
+      <textarea id="pregunta" placeholder="Por ejemplo: ¿me cubren el granizo?" required
+                minlength="3" maxlength="1000"></textarea>
+      <button type="submit" id="boton-enviar">Enviar</button>
+    </form>
+  </section>
+</main>
+
+<script type="module">
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+
+const $ = (id) => document.getElementById(id);
+const config = await (await fetch("/config")).json();
+const supabase = config.supabase_url
+  ? createClient(config.supabase_url, config.supabase_publishable_key)
+  : null;
+let token = null;
+let historial = [];  // los últimos turnos: para que "la del Gol" responda a una repregunta
+
+function mensaje(texto, clase, meta) {
+  const div = document.createElement("div");
+  div.className = `msg ${clase}`;
+  div.textContent = texto;  // textContent: nunca se interpreta HTML de la respuesta
+  if (meta) {
+    const span = document.createElement("span");
+    span.className = "meta";
+    span.textContent = meta;
+    div.appendChild(span);
+  }
+  $("mensajes").appendChild(div);
+  $("mensajes").scrollTop = $("mensajes").scrollHeight;
+  return div;
+}
+
+async function api(ruta, opciones = {}) {
+  const headers = { "Content-Type": "application/json", ...(opciones.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const r = await fetch(ruta, { ...opciones, headers });
+  const datos = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(datos.detail || `Error ${r.status}`);
+  return datos;
+}
+
+async function cargarPolizas() {
+  const lista = $("lista-polizas");
+  try {
+    const { polizas } = await api("/mis-polizas");
+    lista.replaceChildren();
+    if (!polizas.length) lista.innerHTML = '<p class="nota">No tenés pólizas asociadas.</p>';
+    for (const p of polizas) {
+      const div = document.createElement("div");
+      div.className = "poliza";
+      const titulo = document.createElement("strong");
+      titulo.textContent = p.vehiculo;
+      const detalle = document.createElement("small");
+      detalle.textContent = `Póliza ${p.numero} · ${p.plan} · ${p.vigencia}`;
+      const estado = document.createElement("span");
+      estado.className = `etiqueta${p.vigente ? "" : " vencida"}`;
+      estado.textContent = p.vigente ? "Vigente" : "No vigente";
+      div.append(titulo, detalle, document.createElement("br"), estado);
+      lista.appendChild(div);
+    }
+  } catch (e) {
+    lista.textContent = e.message;
+  }
+}
+
+function mostrarSesion(session) {
+  token = session?.access_token ?? null;
+  const conSesion = Boolean(token);
+  $("login").classList.toggle("oculto", conSesion);
+  $("mis-polizas").classList.toggle("oculto", !conSesion);
+  $("salir").classList.toggle("oculto", !conSesion);
+  $("quien").textContent = conSesion ? session.user.email : "Sin sesión";
+  historial = [];
+  if (conSesion) cargarPolizas();
+}
+
+if (supabase) {
+  const { data } = await supabase.auth.getSession();
+  mostrarSesion(data.session);
+  supabase.auth.onAuthStateChange((_evento, session) => mostrarSesion(session));
+} else {
+  $("form-login").innerHTML = '<p class="nota">El login no está configurado en esta API.</p>';
+}
+
+$("form-login").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const error = $("error-login");
+  error.classList.add("oculto");
+  const { error: e } = await supabase.auth.signInWithPassword({
+    email: $("email").value, password: $("clave").value,
+  });
+  if (e) { error.textContent = "Email o contraseña incorrectos."; error.classList.remove("oculto"); }
+  $("clave").value = "";
+});
+
+$("salir").addEventListener("click", () => supabase.auth.signOut());
+
+function seguirPendiente(ejecucion, burbuja) {
+  const revisar = async () => {
+    try {
+      const r = await api(`/ejecuciones/${ejecucion}`);
+      if (r.estado === "esperando_aprobacion") return setTimeout(revisar, 15000);
+      burbuja.className = "msg agente";
+      burbuja.textContent = r.respuesta;
+    } catch { setTimeout(revisar, 30000); }
+  };
+  setTimeout(revisar, 15000);
+}
+
+$("form-chat").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const pregunta = $("pregunta").value.trim();
+  if (pregunta.length < 3) return;
+  $("pregunta").value = "";
+  $("boton-enviar").disabled = true;
+  mensaje(pregunta, "cliente");
+  const esperando = mensaje("Pensando…", "agente");
+  try {
+    const r = await api("/chat", {
+      method: "POST", body: JSON.stringify({ pregunta, historial }),
+    });
+    esperando.remove();
+    const meta = `${(r.herramientas || []).join(" → ") || "sin herramientas"} · ${r.segundos} s`;
+    const burbuja = mensaje(r.respuesta, r.estado === "esperando_aprobacion" ? "agente pendiente" : "agente", meta);
+    historial = [...historial, { pregunta, respuesta: r.respuesta.slice(0, 2000) }].slice(-3);
+    if (r.estado === "esperando_aprobacion" && token) seguirPendiente(r.ejecucion, burbuja);
+  } catch (e) {
+    esperando.remove();
+    mensaje(e.message, "agente error");
+  } finally {
+    $("boton-enviar").disabled = false;
+  }
+});
+</script>
+</body>
+</html>

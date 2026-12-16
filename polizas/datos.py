@@ -32,10 +32,21 @@ PLANES: dict[str, dict] = {
     },
 }
 
+# Clientes con usuario en la API web (login de Supabase). El usuario de Supabase lleva el
+# `cliente_id` en su `app_metadata`, que solo puede escribir la compañía: así la API sabe de
+# quién es cada póliza sin preguntarle al usuario ni al LLM. c1 tiene dos autos.
+CLIENTES: dict[str, dict] = {
+    "c1": {"nombre": "Cliente demo 1"},
+    "c2": {"nombre": "Cliente demo 2"},
+}
+
 # fecha_hasta en formato ISO. Hoy, para los datos del golden: 2026-11-24.
 POLIZAS: list[dict] = [
     {
         "numero": "1001",
+        "cliente": None,
+        "modelo": "Fiat Cronos 2022",
+        "patente": "AE123BC",
         "plan": "RC",
         "adicionales": [],
         "vigente_desde": "2026-03-01",
@@ -47,6 +58,9 @@ POLIZAS: list[dict] = [
     },
     {
         "numero": "1002",
+        "cliente": "c1",
+        "modelo": "Volkswagen Gol 2015",
+        "patente": "OPQ456",
         "plan": "TC",
         "adicionales": [],
         "vigente_desde": "2026-01-15",
@@ -58,6 +72,9 @@ POLIZAS: list[dict] = [
     },
     {
         "numero": "1003",
+        "cliente": None,
+        "modelo": "Chevrolet Onix 2021",
+        "patente": "AD987EF",
         "plan": "TC",
         "adicionales": ["CA-DA 1.1", "CA-DI 7.1"],
         "vigente_desde": "2026-06-01",
@@ -69,6 +86,9 @@ POLIZAS: list[dict] = [
     },
     {
         "numero": "1004",
+        "cliente": "c1",
+        "modelo": "Toyota Hilux 2023",
+        "patente": "AF456GH",
         "plan": "TR",
         "adicionales": ["CA-DI 1.1"],
         "vigente_desde": "2026-09-01",
@@ -80,6 +100,9 @@ POLIZAS: list[dict] = [
     },
     {
         "numero": "1005",
+        "cliente": "c2",
+        "modelo": "Peugeot 208 2020",
+        "patente": "AC321JK",
         "plan": "TC",
         "adicionales": ["CA-CC 18.1"],
         "vigente_desde": "2026-04-10",
@@ -91,6 +114,9 @@ POLIZAS: list[dict] = [
     },
     {
         "numero": "1006",
+        "cliente": None,
+        "modelo": "Renault Sandero 2018",
+        "patente": "AB654LM",
         "plan": "TC",
         "adicionales": [],
         "vigente_desde": "2025-11-01",
