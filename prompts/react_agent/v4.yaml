@@ -1,6 +1,6 @@
 name: react_agent
 version: 4
-active: false
+active: true
 description: >-
   Como v3, más la sesión de la API web (C1): la variable `sesion` la arma el código a partir
   del token verificado (nunca el usuario). Con sesión: listar_mis_polizas cuando dice "mi

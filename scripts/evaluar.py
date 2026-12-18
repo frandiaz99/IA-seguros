@@ -223,6 +223,8 @@ def correr_todo(
     hoy: date,
     pausa_s: float,
     prompt_version: int | None = None,
+    guardar: Callable[[dict], None] | None = None,
+    max_errores_seguidos: int = 3,
 ):
     import tools.seguros as seguros
     from agents.react_agent import PROMPTS_DIR
@@ -239,6 +241,7 @@ def correr_todo(
     prompt = PromptKit(PROMPTS_DIR).get("react_agent", prompt_version)
     registros = []
     total = len(casos) * len(modos) * reps
+    errores_seguidos = 0
     # ignore_cleanup_errors: en Windows, un archivo abierto no frena el guardado de resultados.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         for modo in modos:
@@ -248,12 +251,19 @@ def correr_todo(
                     r = evaluar_caso(caso, correr, client, modo=modo, rep=rep)
                     r["prompt_version"] = prompt.version
                     registros.append(r)
+                    if guardar:
+                        guardar(r)  # De a uno: un corte a mitad no pierde lo ya medido.
                     marca = "✓" if r["veredicto"]["correcta"] else "✗"
                     print(
                         f"  [{len(registros)}/{total}] {modo}#{rep} {caso['id']} {marca} "
                         f"{' → '.join(usadas(r)) or '—'} ({r['motivo']}, {r['segundos']} s)",
                         flush=True,
                     )
+                    errores_seguidos = errores_seguidos + 1 if r["motivo"] == "error" else 0
+                    if errores_seguidos >= max_errores_seguidos:
+                        # Cuota agotada: seguir solo sumaría fallas que no son del agente.
+                        print(f"Corte: {errores_seguidos} errores seguidos del proveedor.")
+                        return registros
                     if pausa_s and len(registros) < total:
                         time.sleep(pausa_s)  # Free tier: no pasar el límite por minuto.
     return registros
@@ -280,6 +290,22 @@ def main(argv: list[str] | None = None) -> int:
         casos = load_golden(args.golden)
         if args.ids:
             casos = [c for c in casos if c["id"] in set(args.ids)]
+        EVALS.mkdir(exist_ok=True)
+        sufijo = (f"_{args.etiqueta.replace(' ', '-')}" if args.etiqueta else "") + (
+            "_parcial" if args.ids else ""
+        )
+        salidas: set[Path] = set()
+
+        def guardar(r: dict) -> None:
+            if args.etiqueta:
+                r["etiqueta"] = args.etiqueta
+            salida = EVALS / f"agente_{args.hoy}_{r['modo']}_v{r['prompt_version']}{sufijo}.jsonl"
+            if salida not in salidas:  # La primera vez la vacía: no mezcla con otra corrida.
+                salida.write_text("", encoding="utf-8")
+                salidas.add(salida)
+            with salida.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
         registros = correr_todo(
             casos,
             args.modos,
@@ -287,23 +313,9 @@ def main(argv: list[str] | None = None) -> int:
             date.fromisoformat(args.hoy),
             args.pausa,
             args.prompt_version,
+            guardar=guardar,
         )
-        EVALS.mkdir(exist_ok=True)
-        for r in registros:
-            if args.etiqueta:
-                r["etiqueta"] = args.etiqueta
-        sufijo = (f"_{args.etiqueta.replace(' ', '-')}" if args.etiqueta else "") + (
-            "_parcial" if args.ids else ""
-        )
-        version = registros[0]["prompt_version"] if registros else "x"
-        for modo in args.modos:
-            salida = EVALS / f"agente_{args.hoy}_{modo}_v{version}{sufijo}.jsonl"
-            salida.write_text(
-                "".join(
-                    json.dumps(r, ensure_ascii=False) + "\n" for r in registros if r["modo"] == modo
-                ),
-                encoding="utf-8",
-            )
+        for salida in sorted(salidas):
             print(f"Salidas guardadas en {salida.relative_to(ROOT)}")
         print()
     print(reporte(registros))

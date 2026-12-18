@@ -1,6 +1,6 @@
 name: react_agent
 version: 3
-active: true
+active: false
 description: >-
   Como v2, más tres reglas que salen de las fallas que marcó el juez (exactitud 0,71 con v2;
   condiciones sin póliza 6/13): (1) antes de decir "cubierto", una segunda búsqueda de
